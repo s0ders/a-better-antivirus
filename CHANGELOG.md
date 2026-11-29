@@ -28,6 +28,19 @@
 
 **Security**
 
+- **A signature no longer gets a stealer off with a warning (Windows).** Stealers are often signed with stolen or
+  bought certificates, and a signed program in a user folder was only a warning, which Balanced doesn't freeze. A
+  signed program that reads a bait from Temp, Downloads or the Desktop, or that was downloaded (its Mark of the Web)
+  and runs from a user folder without being installed, is now critical. The mark only ever makes a read more
+  serious: a stealer gains nothing by marking itself as downloaded. Windows' own background programs in
+  `Windows\Temp` are judged as before.
+- **Scripts nobody installed are critical (Windows).** A signed Python, Node, Java, Deno, Bun, Ruby, Perl, PHP, Lua
+  or AutoIt that reads a bait with code given on its command line or standard input (`python -c`, `node -e`,
+  `deno eval`…), or running a script (or a `node -r` preload, a `-jar`) from a user folder, is critical instead of a
+  warning. Scripts that package managers installed (the runtime's own `Lib`, a venv, pipx or uv tool, npm's and
+  dotnet's global tools) are judged as before, and so is any script reading `~/.aws`, which your own scripts read
+  through the AWS SDK. A script of yours that reads a bait is now frozen: *It's mine* on the alert trusts it.
+
 - ABA run as administrator (the app, `aba` in an admin terminal, setup) now finds Windows, Program Files and
   ProgramData from the machine's own settings, not from environment variables. Your environment variables are
   yours (and any program's running as you) to change, and Windows hands them to what you run as administrator: a

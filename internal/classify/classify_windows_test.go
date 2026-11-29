@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vulnix0x4/a-better-antivirus/internal/config"
@@ -52,8 +53,14 @@ func TestTiers(t *testing.T) {
 		{"windows temp", `C:\Windows\Temp\a.exe`, 100, unsigned, Bait{}, config.TierCritical, false, false},
 		{"real discord owns decoy", `C:\Users\bob\AppData\Local\Discord\app-1.0.9172\Discord.exe`, 100, discord,
 			Bait{ID: "discord", OwnerExes: []string{"discord.exe"}, OwnerSigner: "Discord", OwnerDirs: []string{`C:\Users\bob\AppData\Local\Discord`}}, config.TierWarn, false, true},
-		{"genuine discord copied elsewhere doesn't own the decoy", `C:\Users\bob\Downloads\d\Discord.exe`, 100, discord,
+		{"genuine discord copied elsewhere doesn't own the decoy", `C:\Users\bob\AppData\Roaming\d\Discord.exe`, 100, discord,
 			Bait{ID: "discord", OwnerExes: []string{"discord.exe"}, OwnerSigner: "Discord", OwnerDirs: []string{`C:\Users\bob\AppData\Local\Discord`}}, config.TierWarn, false, false},
+		{"genuine discord copied into Downloads", `C:\Users\bob\Downloads\d\Discord.exe`, 100, discord,
+			Bait{ID: "discord", OwnerExes: []string{"discord.exe"}, OwnerSigner: "Discord", OwnerDirs: []string{`C:\Users\bob\AppData\Local\Discord`}}, config.TierCritical, false, false},
+		{"signed program in Temp", `C:\Users\bob\AppData\Local\Temp\x7f3\update.exe`, 100, discord, Bait{}, config.TierCritical, false, false},
+		{"signed program on the Desktop", `C:\Users\bob\OneDrive\Desktop\tool.exe`, 100, discord, Bait{}, config.TierCritical, false, false},
+		{"Windows' own program in Windows\\Temp, in the background", `C:\Windows\Temp\{A1B2}\DismHost.exe`, 200, ms, Bait{}, config.TierWarn, false, false},
+		{"Microsoft-signed program in Windows\\Temp, in your session", `C:\Windows\Temp\{A1B2}\DismHost.exe`, 100, ms, Bait{}, config.TierCritical, false, false},
 		{"unsigned in a writable corner of the Windows folder", `C:\Windows\Tasks\upd.exe`, 100, unsigned, Bait{}, config.TierCritical, false, false},
 		{"signed by someone else, inside the Windows folder", `C:\Windows\tracing\tool.exe`, 100, discord, Bait{}, config.TierWarn, false, false},
 		{"file-copying Windows tool", `C:\Windows\System32\extrac32.exe`, 100, ms, Bait{}, config.TierCritical, false, false},
@@ -214,10 +221,20 @@ func TestRuntimeRunningADroppedScript(t *testing.T) {
 			t.Errorf("pid %d (%s): a script from a drop zone must be critical, got %+v", pid, cmd[pid], v)
 		}
 	}
-	// Scripts kept elsewhere (your projects, npm/pip tools in AppData) stay a warning.
-	for pid, img := range map[uint32]string{10: `C:\Python312\python.exe`, 11: `C:\Program Files\nodejs\node.exe`, 12: `C:\Python312\python.exe`} {
-		if v := c.Final(img, pid, Bait{ID: "discord"}, signed); v.Tier != config.TierWarn {
-			t.Errorf("pid %d (%s): want warn, got %+v", pid, cmd[pid], v)
+	// A script in a user folder, or code given inline: nobody installed it.
+	for pid, img := range map[uint32]string{10: `C:\Python312\python.exe`, 12: `C:\Python312\python.exe`} {
+		if v := c.Final(img, pid, Bait{ID: "discord"}, signed); v.Tier != config.TierCritical {
+			t.Errorf("pid %d (%s): want critical, got %+v", pid, cmd[pid], v)
+		}
+	}
+	// A tool npm installed stays a warning; so does any script reading ~/.aws,
+	// which your own scripts do through the AWS SDK.
+	if v := c.Final(`C:\Program Files\nodejs\node.exe`, 11, Bait{ID: "discord"}, signed); v.Tier != config.TierWarn {
+		t.Errorf("npm tool: want warn, got %+v", v)
+	}
+	for _, pid := range []uint32{10, 12} {
+		if v := c.Final(`C:\Python312\python.exe`, pid, Bait{ID: "aws", SharedSDK: true}, signed); v.Tier != config.TierWarn {
+			t.Errorf("pid %d reading ~/.aws: want warn, got %+v", pid, v)
 		}
 	}
 	if v := c.Final(`C:\Python312\python.exe`, 13, Bait{ID: "discord"}, signed); v.Tier != config.TierCritical {
@@ -227,6 +244,79 @@ func TestRuntimeRunningADroppedScript(t *testing.T) {
 	}
 	if got, where := DroppedScript(cmd[1]); got != `C:\Users\bob\Desktop\zombiesurvival.jar` || where != "Desktop" {
 		t.Fatalf("DroppedScript: %q %q", got, where)
+	}
+}
+
+func TestRuntimeCode(t *testing.T) {
+	c := &Classifier{Env: env}
+	py := `C:\Python312\python.exe`
+	node := `C:\Program Files\nodejs\node.exe`
+	venv := `C:\Users\bob\code\app\.venv\Scripts\python.exe`
+	userPy := `C:\Users\bob\AppData\Local\Programs\Python\Python312\python.exe`
+	for _, tc := range []struct {
+		image, cmd string
+		bad        bool
+	}{
+		// Code nobody installed.
+		{py, `python.exe -c "import os"`, true},
+		{py, `python.exe -Bc "import os"`, true},
+		{py, `python.exe -I -c "import os"`, true},
+		{py, `python.exe -W ignore -c "import os"`, true},
+		{py, `python.exe -`, true},
+		{`C:\Windows\py.exe`, `py.exe -3.12 -c "x"`, true},
+		{py, `python.exe C:\Users\bob\AppData\Roaming\Microsoft\upd\s.py`, true},
+		{py, `python.exe C:\Users\bob\AppData\Roaming\x\site-packages\s.py`, true}, // a look-alike folder
+		{node, `node.exe -e "require('fs')"`, true},
+		{node, `node.exe --eval=1`, true},
+		{node, `node.exe -r C:\Users\bob\AppData\Roaming\x\hook.js "C:\Program Files\tool\main.js"`, true},
+		{node, `node.exe --require=C:\ProgramData\x\hook.js app.js`, true},
+		{`C:\Program Files\deno\deno.exe`, `deno.exe eval "Deno.readFile('x')"`, true},
+		{`C:\Program Files\deno\deno.exe`, `deno.exe run -A C:\Users\bob\AppData\Local\x\a.ts`, true},
+		{`C:\Program Files\Java\bin\javaw.exe`, `javaw.exe -cp C:\Users\bob\lib -jar C:\Users\bob\AppData\Roaming\x\m.jar`, true},
+		{`C:\Program Files\AutoIt3\AutoIt3.exe`, `AutoIt3.exe C:\Users\bob\AppData\Local\x\a.a3x`, true},
+		{`C:\Users\bob\AppData\Roaming\x\python.exe`, `python.exe C:\Users\bob\AppData\Roaming\x\s.py`, true}, // a runtime brought along
+		// Installed code, or code that can't be placed.
+		{py, `python.exe -m pip install x`, false},
+		{py, `python.exe C:\Python312\Lib\idlelib\idle.pyw`, false},
+		{py, `python.exe "C:\Program Files\tool\main.py" -c conf.ini`, false}, // the script's own -c
+		{py, `python.exe sync.py`, false},                                    // relative: folder unknown
+		{py, `python.exe -X utf8 "C:\Program Files\tool\main.py"`, false},
+		{venv, `python.exe C:\Users\bob\code\app\.venv\Lib\site-packages\black\__main__.py`, false},
+		{userPy, `python.exe C:\Users\bob\AppData\Local\Programs\Python\Python312\Lib\site-packages\pip\__main__.py`, false},
+		{node, `node.exe C:\Users\bob\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`, false},
+		{`C:\Users\bob\AppData\Roaming\nvm\v22\node.exe`, `node.exe C:\Users\bob\AppData\Roaming\nvm\v22\node_modules\npm\bin\npm-cli.js`, false},
+		{`C:\Program Files\dotnet\dotnet.exe`, `dotnet.exe C:\Users\bob\.dotnet\tools\.store\x\1.0\x\tools\net8.0\any\x.dll`, false},
+		{`C:\Program Files\dotnet\dotnet.exe`, `dotnet.exe run --project app`, false},
+		{node, `node.exe`, false},
+		{node, ``, false},
+	} {
+		if why := c.RuntimeCode(tc.image, tc.cmd); (why != "") != tc.bad {
+			t.Errorf("%s: got %q, want flagged=%v", tc.cmd, why, tc.bad)
+		}
+	}
+}
+
+// A signed program's Mark of the Web makes its bait read critical; without one
+// it stays a warning. Windows' own background programs aren't judged by it.
+func TestDownloadedSignedProgram(t *testing.T) {
+	img := `C:\Users\bob\AppData\Local\Tools\tool.exe`
+	marked := map[string]string{img: "https://files.example/tool.zip", `C:\Windows\System32\notepad.exe`: "https://x"}
+	c := &Classifier{Env: env, UserSession: func(pid uint32) bool { return pid != 200 },
+		Downloaded: func(image string) string { return marked[image] }}
+	if v := c.Final(img, 100, Bait{}, discord); v.Tier != config.TierCritical || !strings.Contains(strings.Join(v.Reasons, " "), "files.example") {
+		t.Errorf("downloaded signed program: %+v", v)
+	}
+	if v := c.Final(`C:\Users\bob\AppData\Local\Other\other.exe`, 100, Bait{}, discord); v.Tier != config.TierWarn {
+		t.Errorf("no mark: %+v", v)
+	}
+	if v := c.Final(img, 100, Bait{}, unsigned); v.Tier != config.TierCritical {
+		t.Errorf("unsigned stays critical: %+v", v)
+	}
+	if v := c.Final(`C:\Program Files\Tools\tool.exe`, 100, Bait{}, discord); v.Tier != config.TierInfo {
+		t.Errorf("installed program isn't judged by a mark: %+v", v)
+	}
+	if v := c.Final(img, 100, Bait{ID: "aws", SharedSDK: true}, discord); v.Tier != config.TierInfo {
+		t.Errorf("SDK lookup of ~/.aws unchanged: %+v", v)
 	}
 }
 

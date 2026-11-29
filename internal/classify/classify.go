@@ -96,6 +96,9 @@ type Classifier struct {
 	Hash        func(image string) string
 	CommandLine func(pid uint32) string
 	UserSession func(pid uint32) bool
+	// Downloaded returns where a program's file was downloaded from (its Mark
+	// of the Web), or "" when it carries none. It only ever raises severity.
+	Downloaded func(image string) string
 }
 
 // SweepExempt reports whether a reader may go through many apps' baits:
@@ -240,9 +243,18 @@ func (c *Classifier) decide(image string, pid uint32, bait Bait, sig *provenance
 			// sitting where downloads and double-clicked "games" land (a .jar on
 			// the Desktop, a .py in Downloads) is what a stealer looks like.
 			if c.CommandLine != nil {
-				if script, where := DroppedScript(c.CommandLine(pid)); script != "" {
+				cmdline := c.CommandLine(pid)
+				if script, where := DroppedScript(cmdline); script != "" {
 					return Verdict{Tier: config.TierCritical, Reasons: []string{
 						name + " is running " + filepath.Base(script) + " from your " + where + ": typical of stealers disguised as games, cheats and tools", sigNote}}
+				}
+				// Code nobody installed: given inline, or a script in a user
+				// folder. (Not for ~/.aws, which your own scripts read through
+				// the AWS SDK: there it stays a warning.)
+				if !bait.SharedSDK {
+					if why := c.RuntimeCode(image, cmdline); why != "" {
+						return Verdict{Tier: config.TierCritical, Reasons: []string{why, sigNote}}
+					}
 				}
 			}
 			return Verdict{Tier: config.TierWarn, Reasons: []string{name + " is a scripting runtime: some script read the bait", sigNote}}

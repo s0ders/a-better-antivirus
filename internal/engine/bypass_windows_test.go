@@ -185,9 +185,9 @@ func TestRenamedProgramIsJudgedByWhatRuns(t *testing.T) {
 // program in a user folder": a warning, not frozen.
 func TestSideloadedSignedProgramIsCritical(t *testing.T) {
 	e, f := setup("balanced")
-	img := `C:\Users\bob\Downloads\Setup\VendorUpdater.exe`
+	img := `C:\Users\bob\AppData\Local\Setup\VendorUpdater.exe`
 	signed(f, img, "Vendor Inc")
-	f.sideDLL[100] = `C:\Users\bob\Downloads\Setup\version.dll`
+	f.sideDLL[100] = `C:\Users\bob\AppData\Local\Setup\version.dll`
 	e.HandleAccess(ev(100, img, desktopBait, 1))
 	a := only(f)
 	if a == nil || a.Tier != config.TierCritical || !a.Did(config.ActionFreeze) || !strings.Contains(a.Summary, "version.dll") {

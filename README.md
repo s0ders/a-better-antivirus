@@ -152,11 +152,12 @@ ABA catches infostealers by **what they do**, not by recognising the file, so it
   | Anything using a **trick to read unseen**: opening a bait so Windows doesn't pause it, a hard link, a copy of ABA as a disguise | **critical** |
   | A Windows program running **injected code** (code that isn't from any file on disk) | **critical** |
   | Unsigned program in Temp, AppData, Downloads, Desktop… or inside the Windows folder | **critical** |
+  | **Signed** program in Temp, Downloads or on the Desktop, or one that was downloaded (it carries the Mark of the Web) and runs from a user folder without being installed: stealers are often signed with stolen certificates | **critical** |
   | Signed program in a user folder running an **unsigned DLL from its own folder** (sideloading) | **critical** |
   | PowerShell, cmd, mshta, rundll32, wscript, Windows tools that copy or upload a file for you (certutil, extrac32, certreq, scp…), and tools stealers hide in (RegAsm, AppLaunch, vbc, MSBuild, more.com…) | **critical** |
-  | Java, Python, Node… running a script or `.jar` from your Desktop, Downloads or Temp (a "game" you double-clicked) | **critical** |
+  | Java, Python, Node… running a script or `.jar` from your Desktop, Downloads or Temp (a "game" you double-clicked), from any other user folder that isn't where installed packages go, or code given on the command line (`python -c`, `node -e`…) | **critical** (for `~/.aws`, which your own scripts read through the AWS SDK, outside the drop zones: **warn**) |
   | The genuine browser opening the **fake profile inside it** (Windows): code is running inside it. Started suspended, hidden, with no window, or by an untrusted program: frozen whole, with what started it. The browser you're using: left running, its internet cut | **critical** |
-  | Signed app in a user folder, scripting runtimes (Python, Node, Java), other Windows programs in your session, network share reads | **warn** |
+  | Signed app in a user folder (not downloaded, not in a drop zone), scripting runtimes running installed packages or a script named relative to its folder, other Windows programs in your session, network share reads | **warn** |
   | Signed, installed software (Program Files), Windows services, the preview pane | **info**: noted quietly, no popup |
   | Defender, Windows Search, your trust rules | ignored |
 

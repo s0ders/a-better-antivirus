@@ -172,6 +172,10 @@ func (c *Classifier) byLocation(image, name string, pid uint32, loc location, si
 // doesn't use: byOrigin judges every script by who vouches for it.
 func DroppedScript(cmdline string) (path, where string) { return "", "" }
 
+// RuntimeCode: see rules_windows.go. Here a runtime is judged by what started
+// it (byOrigin) instead.
+func (c *Classifier) RuntimeCode(image, cmdline string) string { return "" }
+
 var (
 	globMu    sync.Mutex
 	globCache = map[string]*regexp.Regexp{}

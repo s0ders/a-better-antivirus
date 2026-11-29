@@ -218,7 +218,7 @@ func (e *Engine) Configure(cfg *config.Config, st *config.State) {
 	defer e.mu.Unlock()
 	e.cfg = cfg
 	e.classifier = &classify.Classifier{Env: classify.DefaultEnv(), Ignore: cfg.Ignore,
-		Hash: e.Ops.Hash, CommandLine: e.Ops.CommandLine, UserSession: e.userSession}
+		Hash: e.Ops.Hash, CommandLine: e.Ops.CommandLine, UserSession: e.userSession, Downloaded: downloadedFrom}
 	e.index = baits.Index(st)
 	e.baitNames = map[string]string{}
 	for id, b := range st.Baits {
@@ -2190,4 +2190,13 @@ func originCandidates(p *alerts.Process) []string {
 		}
 	}
 	return files
+}
+
+// downloadedFrom is where a program's file says it was downloaded from (its
+// Mark of the Web), or "" if it says nothing.
+func downloadedFrom(image string) string {
+	if image == "" {
+		return ""
+	}
+	return origin.Of(image).Where()
 }

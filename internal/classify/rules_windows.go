@@ -94,17 +94,176 @@ var dropZones = []struct{ seg, name string }{
 func DroppedScript(cmdline string) (path, where string) {
 	args := SplitCommandLine(cmdline)
 	for _, a := range args[min(1, len(args)):] {
-		if len(a) < 3 || !(a[1] == ':' && (a[2] == '\\' || a[2] == '/') || strings.HasPrefix(a, `\\`)) {
+		if !absPath(a) {
 			continue
 		}
-		p := strings.ToLower(strings.ReplaceAll(a, "/", `\`)) + `\`
-		for _, z := range dropZones {
-			if strings.Contains(p, z.seg) {
-				return a, z.name
-			}
+		if where := dropZone(a); where != "" {
+			return a, where
 		}
 	}
 	return "", ""
+}
+
+// dropZone reports which drop zone (Desktop, Downloads, Temp) path is in, or "".
+func dropZone(path string) string {
+	p := strings.ToLower(strings.ReplaceAll(path, "/", `\`)) + `\`
+	for _, z := range dropZones {
+		if strings.Contains(p, z.seg) {
+			return z.name
+		}
+	}
+	return ""
+}
+
+// absPath: a drive path (C:\…) or a network path (\\server\…).
+func absPath(a string) bool {
+	return len(a) >= 3 && (a[1] == ':' && (a[2] == '\\' || a[2] == '/') || strings.HasPrefix(a, `\\`) || strings.HasPrefix(a, `//`))
+}
+
+// Runtimes' options that hand them code on the command line, or on standard
+// input ("-"), so there's no script file anyone could look at: the way a
+// loader runs a stealer it never writes to disk.
+var inlineFlags = map[string][]string{
+	"python.exe": {"-c", "-"}, "pythonw.exe": {"-c", "-"}, "py.exe": {"-c", "-"}, "pyw.exe": {"-c", "-"},
+	"node.exe": {"-e", "--eval", "-p", "--print", "-"}, "bun.exe": {"-e", "--eval", "-p", "--print"},
+	"ruby.exe": {"-e"}, "rubyw.exe": {"-e"}, "perl.exe": {"-e", "-E"}, "php.exe": {"-r"},
+	"lua.exe": {"-e"}, "luajit.exe": {"-e"},
+}
+
+// Runtimes' options whose value is a file of code run before (or instead of)
+// the script: a stealer can ride in on one in front of an innocent script.
+var codeFlags = map[string][]string{
+	"node.exe": {"-r", "--require", "--import", "--loader", "--experimental-loader"},
+	"bun.exe":  {"-r", "--preload"},
+	"java.exe": {"-jar"}, "javaw.exe": {"-jar"},
+}
+
+// Runtimes' options that take a value, as the next argument, that isn't code.
+var valueFlags = map[string][]string{
+	"python.exe": {"-W", "-X", "--check-hash-based-pycs"}, "pythonw.exe": {"-W", "-X", "--check-hash-based-pycs"},
+	"py.exe": {"-W", "-X"}, "pyw.exe": {"-W", "-X"},
+	"node.exe":  {"-C", "--conditions", "--title", "--input-type", "--env-file", "--inspect-port"},
+	"java.exe":  {"-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-modules"},
+	"javaw.exe": {"-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-modules"},
+}
+
+// Runtimes whose first word may be a command rather than the script
+// (`deno run x.ts`, `bun run x.ts`); "eval" runs the code that follows.
+var subcommandRuntimes = set("deno.exe", "bun.exe", "dotnet.exe")
+
+// packageDirs are the global folders package managers install tools into
+// (npm install -g, dotnet tool install -g): scripts there were installed.
+var packageDirs = []string{`\appdata\roaming\npm\node_modules\`, `\.dotnet\tools\.store\`}
+
+// RuntimeCode looks at the command line of a (signed) scripting runtime for
+// code that nobody installed: given on the command line or standard input,
+// or a script (or a file loaded ahead of one) sitting in a folder anyone can
+// write to that isn't where package managers or the runtime itself keep code.
+// It returns why, or "" when the code is installed, or can't be placed (a
+// script named relative to a folder ABA doesn't know).
+func (c *Classifier) RuntimeCode(image, cmdline string) string {
+	name := strings.ToLower(filepath.Base(image))
+	args := SplitCommandLine(cmdline)
+	if len(args) == 0 {
+		return ""
+	}
+	args = args[1:]
+	is := func(list []string, a string) bool {
+		for _, f := range list {
+			if a == f || (strings.HasPrefix(f, "--") && strings.HasPrefix(a, f+"=")) {
+				return true
+			}
+		}
+		return false
+	}
+	value := func(flag, a string, i int) (string, int) {
+		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			return v, i
+		}
+		if i+1 < len(args) {
+			return args[i+1], i + 1
+		}
+		return "", i
+	}
+	python := strings.HasPrefix(name, "py")
+	inline := func(a string) string {
+		return name + " was given its code on the command line (" + a + "), not in a file: how loaders run a stealer they never write to disk"
+	}
+args:
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if is(inlineFlags[name], a) || (subcommandRuntimes[name] && a == "eval") {
+			return inline(a)
+		}
+		// Python's short options combine (-Bc "code"): -c ends them.
+		if python && len(a) > 2 && a[0] == '-' && a[1] != '-' {
+			if k := strings.IndexByte(a, 'c'); k > 0 && strings.Trim(a[1:k], "bBdEhiIOPqsSuvR") == "" {
+				return inline(a)
+			}
+		}
+		for _, f := range codeFlags[name] {
+			if a == f || strings.HasPrefix(a, f+"=") {
+				var v string
+				v, i = value(f, a, i)
+				if why := c.userCode(image, v); why != "" {
+					return why
+				}
+				continue args
+			}
+		}
+		for _, f := range valueFlags[name] {
+			if a == f {
+				i++
+				continue args
+			}
+		}
+		if python && a == "-m" {
+			return "" // a module: installed code
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if subcommandRuntimes[name] && !absPath(a) {
+			continue // `deno run`, `dotnet exec`…
+		}
+		// The first word that isn't an option is the script; what follows is
+		// the script's own arguments.
+		return c.userCode(image, a)
+	}
+	return ""
+}
+
+// userCode returns why script, run by the runtime at image, is code nobody
+// installed: an absolute path in a folder anyone can write to, outside the
+// runtime's own libraries and the global package folders.
+//
+// Anything in a user folder can be imitated, so these are kept narrow: the
+// libraries next to the runtime (Python's Lib, which is where a venv, pipx or
+// uv tool keeps its packages; nvm's node_modules), npm's and dotnet's global
+// tool folders. A bare "site-packages" or "node_modules" folder elsewhere
+// doesn't count: a stealer could make one.
+func (c *Classifier) userCode(image, script string) string {
+	if !absPath(script) || c.Env.locate(script, 1) != locUserWritable {
+		return ""
+	}
+	p := strings.ToLower(strings.ReplaceAll(script, "/", `\`))
+	for _, d := range packageDirs {
+		if strings.Contains(p, d) {
+			return ""
+		}
+	}
+	dir := filepath.Dir(image)
+	home := dir
+	if strings.EqualFold(filepath.Base(dir), "Scripts") { // a venv: home\Scripts\python.exe
+		home = filepath.Dir(dir)
+	}
+	for _, lib := range []string{filepath.Join(home, "Lib"), filepath.Join(dir, "node_modules")} {
+		if paths.Under(script, lib) {
+			return "" // the runtime's own libraries
+		}
+	}
+	return filepath.Base(image) + " is running " + filepath.Base(script) + " from " + filepath.Dir(script) +
+		", a folder anyone can write to and not where installed packages go: a script nobody installed read the bait"
 }
 
 // SplitCommandLine splits a Windows command line into arguments (double quotes
@@ -228,6 +387,23 @@ func (c *Classifier) byLocation(image, name string, pid uint32, loc location, si
 		return Verdict{Tier: config.TierWarn, Reasons: []string{"unsigned program in Program Files", sigNote}}
 	default:
 		if valid {
+			// A signature says who made a program, not that it's safe: stealers
+			// are often signed with stolen or bought certificates. What gives
+			// one away is where it came from. (Windows' own programs that run
+			// from Windows\Temp in the background, for updates, are left out.)
+			system := osVendor(signer) && c.UserSession != nil && !c.UserSession(pid)
+			if where := dropZone(image); where != "" && !system {
+				return Verdict{Tier: config.TierCritical, Reasons: []string{"signed program running from your " + where + " (" + shortDir(image) +
+					"): installed software doesn't run from there, and stealers are often signed with stolen certificates", sigNote}}
+			}
+			// The Mark of the Web only ever makes a read more serious: a stealer
+			// gains nothing by marking itself as downloaded.
+			if c.Downloaded != nil && !system {
+				if from := c.Downloaded(image); from != "" {
+					return Verdict{Tier: config.TierCritical, Reasons: []string{"signed program downloaded from " + from +
+						" and run from a user folder without being installed: stealers are often signed with stolen certificates", sigNote}}
+				}
+			}
 			return Verdict{Tier: config.TierWarn, Reasons: []string{"signed program running from a user-writable folder", sigNote}}
 		}
 		return Verdict{Tier: config.TierCritical, Reasons: []string{"unsigned program running from a user-writable folder (" + shortDir(image) + "): typical of stealers", sigNote}}
